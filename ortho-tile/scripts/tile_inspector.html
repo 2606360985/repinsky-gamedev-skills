@@ -327,21 +327,45 @@
     dropHint.style.display = "none";
     hud.style.display = "block";
     const m = finalMetrics || computeClientMetrics(finalImg);
-    verdictBadge.textContent = m.verdict || "LOADED";
+    const scope = !finalMetrics ? "EDGE " : (m.geometry ? "" : "PHOTO ");
+    const axisPrefix = m.axis ? m.axis.toUpperCase() + " " : "";
+    verdictBadge.textContent = m.verdict ? axisPrefix + scope + m.verdict : "LOADED";
+    btnCross.disabled = Boolean(m.axis);
     verdictBadge.className = "badge " + (m.verdict ? m.verdict.toLowerCase() : "");
     hudSize.textContent = `${m.width} × ${m.height}`;
 
     const rows = [
-      ["seam_ratio_x (<=1.25)", m.seam_ratio_x],
-      ["seam_ratio_y (<=1.25)", m.seam_ratio_y],
+      [m.axis === "y" ? "seam_ratio_x (diagnostic)" : "seam_ratio_x (<=1.25)", m.seam_ratio_x],
+      [m.axis === "x" ? "seam_ratio_y (diagnostic)" : "seam_ratio_y (<=1.25)", m.seam_ratio_y],
     ];
     if (m.max_edge_luma_drift !== undefined) rows.push(["edge_luma_drift (<=8.0)", m.max_edge_luma_drift]);
-    if (m.vignette_delta !== undefined) rows.push(["vignette_delta (<=10.0)", m.vignette_delta]);
+    if (m.vignette_delta !== undefined && !m.axis) rows.push(["vignette_delta (<=10.0)", m.vignette_delta]);
     if (m.seam_sharpness_ratio !== undefined) rows.push(["seam_sharpness (>=0.75)", m.seam_sharpness_ratio]);
+    if (m.geometry) {
+      rows.push(["Grid geometry", m.geometry.verdict]);
+      if (m.geometry.axes) {
+        for (const [axis, grid] of Object.entries(m.geometry.axes)) {
+          rows.push([`Periods ${axis.toUpperCase()}`, `${grid.detected_count}/${grid.expected_count}`]);
+          rows.push([`Wrap pitch ${axis.toUpperCase()} (px)`, grid.wrap_pitch_px ?? "—"]);
+        }
+      }
+      if (m.geometry.courses?.length) {
+        const order = m.geometry.courses.slice(0, 20).map(course => course.label ?? "?").join("");
+        rows.push(["Course order", order]);
+        if (m.geometry.wrap_offset_px != null) rows.push(["Wrap offset (px)", m.geometry.wrap_offset_px]);
+      }
+      for (const failure of m.geometry.failures.slice(0, 8)) rows.push(["Grid check", failure]);
+    }
     if (rawMetrics) {
       rows.push(["raw_seam_x / y", `${rawMetrics.seam_ratio_x} / ${rawMetrics.seam_ratio_y}`]);
     }
-    metricsGrid.innerHTML = rows.map(([k, v]) => `<span>${k}</span><b>${v}</b>`).join("");
+    metricsGrid.replaceChildren(...rows.flatMap(([label, value]) => {
+      const name = document.createElement("span");
+      const metric = document.createElement("b");
+      name.textContent = label;
+      metric.textContent = value;
+      return [name, metric];
+    }));
   }
 
   function resize() {
@@ -367,11 +391,14 @@
       ctx.clip();
     }
 
-    const ox = ((state.panX * dpr) % tw + tw) % tw - tw;
-    const oy = ((state.panY * dpr) % th + th) % th - th;
-
-    for (let y = oy; y < ch; y += th) {
-      for (let x = ox; x < cw; x += tw) {
+    const repeatX = finalMetrics?.axis !== "y";
+    const repeatY = finalMetrics?.axis !== "x";
+    const ox = repeatX ? ((state.panX * dpr) % tw + tw) % tw - tw : (cw - tw) / 2 + state.panX * dpr;
+    const oy = repeatY ? ((state.panY * dpr) % th + th) % th - th : (ch - th) / 2 + state.panY * dpr;
+    const endX = repeatX ? cw : ox + 1;
+    const endY = repeatY ? ch : oy + 1;
+    for (let y = oy; y < endY; y += th) {
+      for (let x = ox; x < endX; x += tw) {
         ctx.drawImage(source, x, y, tw + 0.5, th + 0.5);
       }
     }
@@ -414,13 +441,13 @@
       ctx.strokeStyle = "rgba(56, 189, 248, 0.55)";
       ctx.lineWidth = 1.25 * dpr;
       ctx.setLineDash([6 * dpr, 5 * dpr]);
-      for (let x = ox; x < cw + tw; x += tw) {
+      for (let x = ox; finalMetrics?.axis !== "y" && x < cw + tw; x += tw) {
         ctx.beginPath();
         ctx.moveTo(x, 0);
         ctx.lineTo(x, ch);
         ctx.stroke();
       }
-      for (let y = oy; y < ch + th; y += th) {
+      for (let y = oy; finalMetrics?.axis !== "x" && y < ch + th; y += th) {
         ctx.beginPath();
         ctx.moveTo(0, y);
         ctx.lineTo(cw, y);
@@ -429,7 +456,7 @@
       ctx.restore();
     }
 
-    if (state.showCross) {
+    if (state.showCross && !finalMetrics?.axis) {
       ctx.save();
       ctx.strokeStyle = "rgba(251, 191, 36, 0.9)";
       ctx.lineWidth = 2 * dpr;

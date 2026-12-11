@@ -4,7 +4,7 @@ Use this modular prompt architecture whenever generating raw base textures for *
 
 ---
 
-## 1. The 6-Slot Anti-Pseudo-Seamless Prompt Formula
+## The Six Slots
 
 Assemble every generation prompt in this exact order:
 
@@ -30,10 +30,11 @@ Strict 90-degree straight-down orthographic nadir view, 1:1 square flat game tex
 [STYLE_BLOCK — pick from Section 2].
 
 [4. MATERIAL SUBJECT & FREQUENCY BALANCE]
-[MATERIAL_BLOCK — pick or adapt from Section 3, specifying primary base, secondary accents, micro-grain, and exact palette].
+[MATERIAL_BLOCK — pick or adapt from Section 3, specifying primary base, secondary accents, micro-grain, and exact palette. For a regular grid, include the period counts, pitch, feature dimensions, and center coordinates from the grid specification].
 
 [5. EDGE CONTINUITY & ANTI-HERO RULES]
 Homogeneous, balanced element distribution and consistent feature scale from the exact center all the way to all four outer edges. Elements near borders maintain natural spacing without shrinking, curving inward, or fading out. NO central focal point, NO hero rock/leaf cluster, NO large bald empty patch, and NO sweeping diagonal branch or crack that draws the eye.
+[Name the repeating axes. For a regular grid, state the crop phase and describe how joints or rims meet across each repeating edge. For a strip, specify trim or margins on the other axis and keep those edges out of the repetition request].
 
 [6. EXPLICIT EXCLUSIONS]
 No borders, no frames, no margins, no depth-of-field blur, no lens vignette, no text, no watermarks, no 3D showcase sphere/cube, no specular glare.
@@ -66,7 +67,9 @@ No borders, no frames, no margins, no depth-of-field blur, no lens vignette, no 
 
 ### Structured & Periodic Materials (Require Integer Grid Alignment)
 
-> **Critical Rule for Structured Materials:** Random AI bricks or planks fail `3x3` tiling unless rows and columns divide cleanly across `W` and `H`. Always specify **exact integer row/column counts** aligned strictly horizontally (`0°`) or vertically (`90°`).
+**Grid specification for Slots 4 and 5.** Choose the tracked feature (dark grout centerline or dark recess center), integer column/row counts, physical coverage, feature width, and crop phase on each axis. Pitch is coverage divided by the period count. Give the model the feature centers as fractions of the canvas: `(i + phase) / count` for `i = 0…count−1`. A phase of `0.5` puts the crop halfway between features, and `0` places a feature centerline at the boundary. The distance from the last center in one tile to the first center in the next is exactly one pitch.
+
+In Slot 4, keep the interval constant from the first row or column to the last. In Slot 5, specify what meets on each opposing edge. Keep joints connected through every intersection and across repeats, without offsets, spurs, doubled lines, or dead ends. For openings, keep intact rims and uninterrupted ribs, and confine irregular grass, soil, or puddles to the openings. Specify course parity and alternating offsets for running bond so the same sequence resumes across the boundary.
 
 4. **Cobblestone / Flagstone Pavement (Semi-Structured):**
    > Evenly laid weathered granite cobblestones of consistent medium size (`~6–8` stones across width and height) separated by recessed dark-grey mortar joints, uniform matte stone finish with subtle moss specks strictly inside crevices. Zero giant keystone slabs.
@@ -74,6 +77,14 @@ No borders, no frames, no margins, no depth-of-field blur, no lens vignette, no 
    > Exactly `8` horizontal staggered running-bond brick courses stacked strictly parallel to the top and bottom edges (`0.0°` rotation, zero tilt), `4` bricks wide per course, uniform weathered terracotta clay bricks with consistent thin mortar lines aligned cleanly to wrap across opposite edges.
 6. **Wood Planks / Decking (1D Structured):**
    > Exactly `6` equal-width horizontal timber planks running strictly parallel from left edge to right edge (`0°` tilt), subtle fine wood grain, small tight knots, and crisp dark seam grooves between planks. Staggered vertical plank butt-joints kept clean and crisp.
+7. **Square Sidewalk Pavers (Stack Bond):**
+   > Cover 2 m × 2 m with eight 25 cm periods on each axis. Narrow, dark vertical and horizontal grout centerlines run at 6.25%, 18.75%, 31.25%, 43.75%, 56.25%, 68.75%, 81.25%, and 93.75% of the canvas. The four edges pass through paver faces. Each pair of half-width faces forms one full-width face when repeated, and every crossing grout line joins its counterpart on the next tile. Keep the face grain matte and the grout width consistent.
+8. **Grass Pavers After Rain (Perforated Grid):**
+   > Cover 1.6 m × 1.6 m with eight 20 cm periods on each axis. Center the square openings at the same eight fractional positions as the sidewalk pavers. Keep the opening width about 12 cm with straight, connected concrete webs. Each edge passes down the middle of a web, and the two half-width webs make one standard-width web when repeated. Vary weeds, soil and shallow puddles inside the openings while preserving their rims.
+9. **Ancient Gray Earthenware Roof (Half-Offset Courses):**
+   > Six level overlapping courses in the order A–B–A–B–A–B. Each course has four tiles per horizontal period. A joints sit at 0%, 25%, 50%, and 75% of the tile width, and B joints at 12.5%, 37.5%, 62.5%, and 87.5%. The two half faces across a B-row edge form one whole face when repeated. The bottom B joins the next top A at an ordinary overlap with the same course pitch.
+
+Record the samples as `--grid joints --grid-size 8 8`, `--grid openings --grid-size 8 8`, and `--grid staggered --grid-size 4 6 --grid-phase 0 0`. Carry the grid specification into preflight and final audit. For X-only roof or wall trims, describe the visible courses in order and stop at the designed top and bottom. An odd number of visible courses works when those sides are fixed. See [the geometry checks](./seam-math-and-qa.md#structured-grid-geometry) for supported layouts and tolerances.
 
 ---
 
@@ -88,7 +99,7 @@ No borders, no frames, no margins, no depth-of-field blur, no lens vignette, no 
 
 ---
 
-## 5. Mode A Prompt: Center-Cross Heal Edit (`rolled_cross.png` -> `healed_cross.png`)
+## AI Seam Repair
 
 When editing `rolled_cross.png` (generated by `ortho_tile_pipeline.py prepare-cross`), pass `rolled_cross.png` as the input image and use this exact edit prompt:
 
@@ -101,6 +112,10 @@ CRITICAL PRESERVATION & HEALING RULES:
 3. Match the exact [STYLE_NAME, e.g., hand-painted stylized RPG brushwork], element scale, color palette, and 100% flat shadowless overcast lighting of the surrounding quadrants.
 4. Do NOT add frames, borders, text, or directional shadows. Keep the surface strictly 90-degree orthographic top-down.
 ```
+
+For regular grids, append: “Preserve the exact period, joint centerlines, opening rims, and crop phase. Repair only the material grain at the indicated join. Reconnect each line to its continuation without shifting, widening, truncating, or duplicating it. Keep the contents and shape of every opening in place.” Use the narrowest fusion band that covers the seam and verify the saved result.
+
+For X only, heal the vertical center line. In staggered cladding, that line may be a real joint in A courses and the middle of a visible face in B courses. Retain every real joint and heal the grain in the split faces. For Y only, heal the horizontal center line and preserve the left and right trim. State the course sequence and the positions of the joints above and below the join.
 
 ---
 

@@ -1,0 +1,28 @@
+{
+  "mode": "Mode A (AI Cross-Heal + Perimeter Lock)",
+  "anchor_correlation": 0.8634,
+  "raw": {
+    "verdict": "FAIL",
+    "width": 1024,
+    "height": 1024,
+    "seam_ratio_x": 1.4851,
+    "seam_ratio_y": 1.2201,
+    "edge_luma_drift_x": 0.225,
+    "edge_luma_drift_y": 5.635,
+    "max_edge_luma_drift": 5.635,
+    "vignette_delta": 0.716,
+    "seam_sharpness_ratio": 0.9648
+  },
+  "final": {
+    "verdict": "PASS",
+    "width": 1024,
+    "height": 1024,
+    "seam_ratio_x": 0.8912,
+    "seam_ratio_y": 0.8938,
+    "edge_luma_drift_x": 0.585,
+    "edge_luma_drift_y": 0.671,
+    "max_edge_luma_drift": 0.671,
+    "vignette_delta": 0.162,
+    "seam_sharpness_ratio": 0.9042
+  }
+}

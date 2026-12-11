@@ -15,7 +15,7 @@
 4. **俯仰透视漂移（Perspective Horizon Band）**：相机不是严格 90° 垂直俯拍，导致上半部分物体比下半部分小，平铺后出现周期性水平断带。
 5. **显眼“主角”波点重复（Hero Polka-Dot）**：画面里出现一簇格外显眼的亮黄花丛或大树枝，平铺后满屏规律性重复。
 
-`ortho-tile` 通过 **6 槽位反伪四方提示词框架 + 双模式环面闭合算法（AI 跨缝重绘锁边 + 离线最小误差切割兜底）+ 数学指标与 `2x2`/`3x3` 视觉质检闭环**，从源头到交付彻底根治伪四方问题。
+`ortho-tile` 用六槽提示词、按轴修复和数值与目视质检配合处理这些问题。先审底图，再按实际缺陷选择修复方法。
 
 ---
 
@@ -27,6 +27,7 @@ ortho-tile/
 ├── README.md                               # 中文使用说明与开源指南
 ├── scripts/
 │   ├── ortho_tile_pipeline.py              # CLI 自动化管线（poly2 去渐变、半周期错位、DP 最小误差切割、拉普拉斯融合与数学质检）
+│   ├── grid_audit.py                       # 规则网格的孔距、边界相位、砖缝和孔壁连续性检查
 │   └── tile_inspector.html                 # 零依赖单文件网页无限平铺质检器（缩放/拖拽、十字接缝线、对比卷帘、亮度体检与边缘跳跃实时测算）
 ├── references/
 │   ├── prompt-framework.md                 # 6 槽位反伪四方提示词配方、5 大画风预设、6 类材质模板与跨模型适配表
@@ -109,7 +110,32 @@ python ortho-tile/scripts/ortho_tile_pipeline.py heal-offline \
 - 直接拖入任意 PNG/JPG 贴图，无限画布平移与 `0.25x–4.0x` 无级缩放；
 - 一键切换**十字接缝辅助线**与 **`2x2` 四角交汇准星**；
 - **对比卷帘**（对比修补前后）与**明暗/棋盘格体检滤镜**；
-- 浏览器端实时计算四边像素跳跃比（`seam_ratio_x / seam_ratio_y`）。
+- 浏览器拖入的贴图即时显示边缘检查。由 CLI 导出的质检器也显示该次几何审计结果。
+
+### 4. 验收规则材质
+
+同一组网格参数用于底图预检、修缝和成品审计。方砖直缝用 `--grid joints`，植草砖等规则暗孔用 `--grid openings`，横向半瓦错缝用 `--grid staggered`。默认相位为半个周期。古建瓦样品的首行 A 竖缝和水平搭接都落在画布边缘，因此使用 `--grid staggered --grid-size 4 6 --grid-phase 0 0`。
+
+```bash
+python scripts/ortho_tile_pipeline.py audit --in final_tile.png \
+  --grid openings --grid-size 8 8 --grid-phase 0.5 0.5 \
+  --report audit_report.json --proof proof_sheet.jpg
+```
+
+报告里的 `geometry` 给出周期数、间隔、裁切相位和局部断点，错缝铺还给出逐行相位、相邻行偏移及首尾衔接。几何 FAIL 会覆盖光度 PASS。启用 `--grid` 或单轴选择后，`audit`、`fuse-cross` 和 `heal-offline` 对 WARN 或 FAIL 退出 1，`prepare-cross` 只按底图几何结果退出。加 `--summary` 可缩短标准输出，`--report` 仍写入完整 JSON。
+
+### 5. 两方连续
+
+四条命令都支持 `--axis x`（左右重复）或 `--axis y`（上下重复）。默认 `xy` 保留原流程。单轴修复保留原图宽高，显式传入 `--size` 时按最长边等比缩放。
+
+```bash
+python scripts/ortho_tile_pipeline.py heal-offline --in strip.png --out strip_fixed.png --axis x --edge-band 8 --summary
+python scripts/ortho_tile_pipeline.py audit --in strip_fixed.png --axis x --proof strip_proof.jpg --report strip_audit.json --summary
+```
+
+离线单轴在指定边带修正像素差，适合几何已经对齐的底图。AI 修缝可使用 `prepare-cross` 和 `fuse-cross` 的同一个 `--axis`，仅修复移到中线的接边。单轴证明图分别显示 1×3 或 3×1。X-only 错缝条带填入实际可见行数，允许奇数行。
+
+[几何指标与阈值](references/seam-math-and-qa.md#structured-grid-geometry) · [古建瓦与单轴回归](examples/axis-and-staggered-validation.md) · [两种地砖回归](examples/structured-grid-validation.md)
 
 ---
 

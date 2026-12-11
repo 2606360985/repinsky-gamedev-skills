@@ -1,0 +1,310 @@
+{
+  "raw_courses": {
+    "verdict": "PASS",
+    "horizontal_boundaries_px": [
+      1.5,
+      181.0,
+      347.0,
+      520.0,
+      689.5,
+      859.5
+    ],
+    "vertical_intervals_including_wrap_px": [
+      179.5,
+      166.0,
+      173.0,
+      169.5,
+      170.0,
+      166.0
+    ],
+    "joint_x_at_each_course_center_px": [
+      [
+        1022.5,
+        256.5,
+        514.5,
+        766.5
+      ],
+      [
+        129.5,
+        387.5,
+        641.5,
+        894.5
+      ],
+      [
+        1023.5,
+        256.5,
+        511.5,
+        765.5
+      ],
+      [
+        127.5,
+        384.5,
+        637.5,
+        898.5
+      ],
+      [
+        1022.5,
+        259.5,
+        510.5,
+        768.5
+      ],
+      [
+        130.5,
+        381.5,
+        639.5,
+        895.5
+      ]
+    ],
+    "minimum_sampled_joint_contrast_by_course": [
+      15.39,
+      16.24,
+      17.77,
+      13.61,
+      15.89,
+      13.38
+    ],
+    "adjacent_course_offsets_including_B_to_A_px": [
+      126.0,
+      126.0,
+      127.5,
+      127.5,
+      128.0,
+      128.0
+    ]
+  },
+  "mode_a_courses": {
+    "verdict": "FAIL",
+    "horizontal_boundaries_px": [
+      4.0,
+      181.0,
+      347.0,
+      519.5,
+      689.5,
+      859.5
+    ],
+    "vertical_intervals_including_wrap_px": [
+      177.0,
+      166.0,
+      172.5,
+      170.0,
+      170.0,
+      168.5
+    ],
+    "joint_x_at_each_course_center_px": [
+      [
+        1006.5,
+        256.5,
+        514.5,
+        766.5
+      ],
+      [
+        129.5,
+        387.5,
+        641.5,
+        894.5
+      ],
+      [
+        1021.5,
+        256.5,
+        511.5,
+        765.5
+      ],
+      [
+        126.5,
+        384.5,
+        637.5,
+        898.5
+      ],
+      [
+        1001.5,
+        259.5,
+        510.5,
+        768.5
+      ],
+      [
+        130.5,
+        381.5,
+        639.5,
+        895.5
+      ]
+    ],
+    "minimum_sampled_joint_contrast_by_course": [
+      2.11,
+      16.24,
+      2.5,
+      13.48,
+      2.25,
+      13.68
+    ],
+    "adjacent_course_offsets_including_B_to_A_px": [
+      126.0,
+      125.0,
+      127.0,
+      128.0,
+      128.0,
+      128.0
+    ]
+  },
+  "mode_b_courses": {
+    "verdict": "FAIL",
+    "horizontal_boundaries_px": [
+      5.0,
+      122.5,
+      348.0,
+      461.5,
+      519.0,
+      689.5,
+      859.5,
+      976.0
+    ],
+    "vertical_intervals_including_wrap_px": [
+      117.5,
+      225.5,
+      113.5,
+      57.5,
+      170.5,
+      170.0,
+      116.5,
+      53.0
+    ],
+    "joint_x_at_each_course_center_px": [
+      [
+        6.5,
+        257.5,
+        510.5,
+        770.5
+      ],
+      [
+        153.5,
+        387.5,
+        641.5,
+        870.5
+      ],
+      [
+        1001.5,
+        256.5,
+        511.5,
+        765.5
+      ],
+      [
+        123.5,
+        384.5,
+        637.5,
+        891.5
+      ],
+      [
+        19.5,
+        259.5,
+        510.5,
+        768.5
+      ],
+      [
+        141.5,
+        384.5,
+        638.5,
+        898.5
+      ]
+    ],
+    "minimum_sampled_joint_contrast_by_course": [
+      1.99,
+      0.37,
+      1.29,
+      4.24,
+      1.97,
+      1.88
+    ],
+    "adjacent_course_offsets_including_B_to_A_px": [
+      127.5,
+      124.0,
+      126.0,
+      122.5,
+      127.5,
+      127.5
+    ]
+  },
+  "final_courses": {
+    "verdict": "PASS",
+    "horizontal_boundaries_px": [
+      2.0,
+      181.0,
+      347.0,
+      520.0,
+      689.5,
+      859.5
+    ],
+    "vertical_intervals_including_wrap_px": [
+      179.0,
+      166.0,
+      173.0,
+      169.5,
+      170.0,
+      166.5
+    ],
+    "joint_x_at_each_course_center_px": [
+      [
+        2.5,
+        256.5,
+        514.5,
+        766.5
+      ],
+      [
+        129.5,
+        387.5,
+        641.5,
+        894.5
+      ],
+      [
+        1023.5,
+        256.5,
+        511.5,
+        765.5
+      ],
+      [
+        127.5,
+        384.5,
+        637.5,
+        898.5
+      ],
+      [
+        1022.5,
+        259.5,
+        510.5,
+        768.5
+      ],
+      [
+        130.5,
+        381.5,
+        639.5,
+        895.5
+      ]
+    ],
+    "minimum_sampled_joint_contrast_by_course": [
+      15.39,
+      16.24,
+      17.77,
+      13.61,
+      15.89,
+      13.38
+    ],
+    "adjacent_course_offsets_including_B_to_A_px": [
+      128.0,
+      126.0,
+      127.5,
+      127.5,
+      128.0,
+      126.0
+    ]
+  },
+  "horizontal_only_control": {
+    "verdict": "FAIL",
+    "width": 1024,
+    "height": 842,
+    "seam_ratio_x": 0.4275,
+    "seam_ratio_y": 8.4766,
+    "edge_luma_drift_x": 2.884,
+    "edge_luma_drift_y": 4.256,
+    "max_edge_luma_drift": 4.256,
+    "vignette_delta": 0.534,
+    "seam_sharpness_ratio": 1.0476
+  }
+}

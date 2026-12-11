@@ -1,0 +1,27 @@
+{
+  "mode": "Standalone Audit",
+  "raw": {
+    "verdict": "FAIL",
+    "width": 1024,
+    "height": 1024,
+    "seam_ratio_x": 1.6017,
+    "seam_ratio_y": 3.1451,
+    "edge_luma_drift_x": 2.364,
+    "edge_luma_drift_y": 1.725,
+    "max_edge_luma_drift": 2.364,
+    "vignette_delta": 0.24,
+    "seam_sharpness_ratio": 1.1064
+  },
+  "final": {
+    "verdict": "PASS",
+    "width": 1024,
+    "height": 1024,
+    "seam_ratio_x": 0.4556,
+    "seam_ratio_y": 0.219,
+    "edge_luma_drift_x": 2.578,
+    "edge_luma_drift_y": 2.317,
+    "max_edge_luma_drift": 2.578,
+    "vignette_delta": 0.24,
+    "seam_sharpness_ratio": 1.1065
+  }
+}

@@ -64,6 +64,38 @@ All metrics in `audit_report.json` are computed in perceptual floating-point YCb
    - `>= 0.70`: Healthy AI cross-heal (edit preserved outer context).
    - `< 0.50`: Warning—AI drifted or re-imagined the image; inspect transitions closely or fall back to `heal-offline`.
 
+### Structured Grid Geometry
+
+Enable the aligned check with `--grid joints|openings --grid-size COLUMNS ROWS`. It supports axis-aligned dark straight joints or dark openings against lighter material. Select `--grid staggered` for horizontal half-offset courses. The nominal pitch must be at least 12 pixels on both axes. Bright joints, very low contrast, diagonal or irregular layouts need manual geometry inspection. Inspect the seam close-up and the repeated preview for every layout.
+
+For each axis of length `L` and period count `N`, the nominal pitch is `P = L / N` and the expected centers are `(i + phase) P`. The default phase is `0.5` on both axes. Set `--grid-phase 0 0` for a grid centered on the tile edges. Detection is circular, so a feature split by the boundary counts once.
+
+| Geometry check | Report failure | Condition |
+|---|---|---|
+| Feature count and slots | `feature_count` | The luma projection must resolve exactly one feature per expected slot. The joint profile measures local darkness relative to its shoulders. The opening profile measures the broad dark run. |
+| Interior pitch | `pitch` | Each adjacent center interval must be within 10% of `P`. |
+| Wrap pitch | `wrap_phase` | `L + first_center - last_center` must be within 8% of `P`. |
+| Crop phase | `crop_phase` | Every detected center must land within 10% of `P` of its specified center. |
+| Local continuity | `continuity` | Sample strips in both directions at intervals of about 1/16 of the transverse pitch. Check joint location, contrast and duplicate lines away from intersections. For openings, check both rims along several strips through the cavity. Two consecutive missing, split or displaced observations fail a track. The position tolerance is 8% of `P`, with a 2 px floor. |
+| Joint continuity across the boundary | `edge_continuity` | Joint traces nearest the two opposing edges must be measurable and align within 8% of `P`, with a 2 px floor. |
+
+`geometry.axes` records detected centers, spacing, wrap and phase statistics, and locations of unsupported track pairs. `photometric_verdict` retains the original image-based result. Any geometry failure forces the combined `final.verdict` to FAIL. The final report for either repair mode measures the saved texture.
+
+The aligned sidewalk and corrected parking-paver samples pass both gates. The original parking-paver sample has a 164 px horizontal wrap pitch on a 128 px grid, which fails geometry despite its photometric PASS. The offline fills for both samples likewise fail geometry because individual joints or rims are displaced. [Validation cases](../examples/structured-grid-validation.md)
+
+### Half-offset courses
+
+Start with `--grid staggered --grid-size COLUMNS ROWS --grid-phase X Y`. X specifies the first A course's joint phase. B is offset a half-period. With Y repeating, Y specifies the horizontal boundary preceding A. A phase of `0` places this boundary at the top of the tile. Use an even course count for Y repeat. For X-only strips, supply the visible course count and the first visible course's X phase. The top and bottom are treated as trimmed ends, so Y phase and Y parity are irrelevant.
+
+The auditor locates the horizontal overlaps before tracing joints at five positions within each course. It tests the A/B alternatives independently, flags vanishing or ambiguous joints and pitch errors, and checks the declared order. Measured offsets must lie within 5% of one tile pitch of the nominal half pitch. When Y repeats, both the course interval and B-to-A offset at the wrap are included. When X repeats, the audit checks each course's wrap interval and whether the ends of the horizontal lips meet across the vertical seam. `geometry.courses` contains labels, locations, and failing rows. `wrap_offset_px` records the final-to-first X offset for Y repeat.
+
+### Single-axis scope
+
+- `--axis x` tests left/right wrap. `--axis y` tests top/bottom wrap. The active seam ratio, active directional luminance drift and sharpness in the active edge bands determine the photometric verdict. The other seam ratio and radial vignette remain diagnostic.
+- Single-axis preflight shifts only the repeat axis and omits global detrending. Single-axis AI fusion locks all pixels outside the selected band and skips the other axis's wrap patches. Offline repair applies a tapered additive correction in the two selected edge bands, with an 8 px default. This preserves positions and suits tonal differences on already aligned material.
+- The written PNG/JPG is re-audited. Single-axis proof sheets and exported inspectors repeat along the selected direction. The selected axis also controls CI exit status.
+- Keep `--summary` on during routine runs. Save the full JSON with `--report` when debugging or handing off QA. [Axis and staggered validation](../examples/axis-and-staggered-validation.md)
+
 ---
 
 ## 4. Game Engine Import & Macro-Breakup Tips

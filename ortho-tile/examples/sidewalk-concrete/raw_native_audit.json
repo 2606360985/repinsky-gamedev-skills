@@ -1,0 +1,16 @@
+{
+  "mode": "Standalone Audit",
+  "raw": null,
+  "final": {
+    "verdict": "PASS",
+    "width": 1254,
+    "height": 1254,
+    "seam_ratio_x": 1.0021,
+    "seam_ratio_y": 0.9398,
+    "edge_luma_drift_x": 0.022,
+    "edge_luma_drift_y": 0.725,
+    "max_edge_luma_drift": 0.725,
+    "vignette_delta": 0.535,
+    "seam_sharpness_ratio": 0.9664
+  }
+}

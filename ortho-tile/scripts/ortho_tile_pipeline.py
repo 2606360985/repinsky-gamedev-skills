@@ -1,22 +1,17 @@
 #!/usr/bin/env python3
 """
-ortho_tile_pipeline.py — True Four-Way Seamless (四方连续) Texture Pipeline
+ortho_tile_pipeline.py — One-Axis and Four-Way Tileable Texture Pipeline
 
 Solves AI pseudo-seamless (伪四方) artifacts—edge discontinuities, 3x3 illumination
 checkerboards, severed objects, and blurry cross-fade smears—via a dual-mode
 toroidal pipeline:
-  1. `prepare-cross`: Removes macro lighting gradients (YCbCr 2D poly2 detrending)
-     and rolls the image by (W/2, H/2) so borders become a central '+' cross.
-  2. `fuse-cross` (Mode A — Recommended): Anchors an AI cross-healed edit to the
-     untouched 4 outer quadrants, splices via DP min-error boundary cuts +
-     multi-band Laplacian blending, closes wrap Segments A & B, and unrolls.
-  3. `heal-offline` (Mode B — Zero-API Fallback): Detrends lighting, rolls by
-     (W/2, H/2), and heals both toroidal seam bands with interior donor strips
-     bounded by circular DP min-error cuts + Laplacian pyramid blending.
-  4. `audit`: Computes objective seam, lighting-drift, vignette, and sharpness
-     metrics (`audit_report.json`), renders a `proof_sheet.jpg` (`1x1`, magnified
-     `2x2` T-junction, optional raw before-vs-after, and `3x3` tiling wall), and
-     optionally outputs a standalone self-contained `tile_inspector_demo.html`.
+  1. `prepare-cross`: Rolls the selected axes to expose seams. XY also detrends
+     low-frequency lighting in YCbCr.
+  2. `fuse-cross`: Anchors an AI-edited seam or cross, blends its bands and unrolls.
+     XY also closes the short wrap segments on the outer edges of the cross.
+  3. `heal-offline`: Corrects a single pair of edge bands or performs XY donor quilting.
+  4. `audit`: Computes seam, lighting-drift, vignette, sharpness and optional
+     grid geometry metrics, with proof sheets and a standalone HTML inspector.
 """
 
 import argparse
@@ -26,10 +21,15 @@ import json
 import os
 import sys
 from pathlib import Path
-from typing import Dict, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
+
+if __package__:
+    from .grid_audit import GridSpec, audit_grid
+else:
+    from grid_audit import GridSpec, audit_grid
 
 
 # ---------------------------------------------------------------------------
@@ -41,6 +41,17 @@ def load_rgb(path: Path, target_size: Optional[int] = None) -> np.ndarray:
     if target_size is not None and (img.width != target_size or img.height != target_size):
         img = img.resize((target_size, target_size), Image.Resampling.LANCZOS)
     return np.asarray(img, dtype=np.float32)
+
+
+def load_working_rgb(path: Path, size: Optional[int], axis: str) -> np.ndarray:
+    if axis == "xy":
+        return load_rgb(path, target_size=size or 1024)
+    with Image.open(path) as source:
+        img = source.convert("RGB")
+        if size is not None:
+            scale = size / max(img.size)
+            img = img.resize(tuple(max(2, round(edge * scale)) for edge in img.size), Image.Resampling.LANCZOS)
+        return np.asarray(img, dtype=np.float32)
 
 
 def save_rgb(rgb: np.ndarray, path: Path, quality: int = 95) -> None:
@@ -617,11 +628,54 @@ def fuse_cross_edit(
     return final, anchor_corr
 
 
+def single_band(length: int, ratio: float) -> int:
+    return min(max(2, round(length * ratio)), (length - 1) // 2)
+
+
+def fuse_single_edit(rolled_rgb, healed_rgb, axis, band_ratio, core_ratio):
+    """Fuse an edited center strip, locking pixels outside the selected band."""
+    dim = 1 if axis == "x" else 0
+    base = np.moveaxis(rolled_rgb, dim, 0)
+    edit = np.moveaxis(healed_rgb, dim, 0)
+    length, width, _ = base.shape
+    center = length // 2
+    band = single_band(length, band_ratio)
+    if band < 2:
+        raise ValueError("Single-axis fusion needs at least five pixels on the repeat axis")
+    core = min(max(1, round(length * core_ratio)), band - 1)
+    positions = np.arange(length)[:, None]
+    anchor = np.broadcast_to((positions < center - band) | (positions >= center + band), (length, width))
+    calibrated, corr = calibrate_to_anchor(edit, base, anchor)
+    error = perceptual_diff_sq(calibrated, base)
+    top = center - band + dp_horizontal_cut(error[center - band : center - core])
+    bottom = center + core + dp_horizontal_cut(error[center + core : center + band])
+    mask = ((positions >= top[None, :]) & (positions <= bottom[None, :])).astype(np.float32)
+    fused = laplacian_blend(calibrated, base, mask, levels=3)
+    fused[anchor] = base[anchor]
+    return np.moveaxis(np.roll(fused, -center, axis=0), 0, dim), corr
+
+
+def heal_single_wrap(rgb: np.ndarray, axis: str, band_px: int = 8) -> np.ndarray:
+    """Close one wrap with a tapered additive endpoint correction."""
+    dim = 1 if axis == "x" else 0
+    image = np.moveaxis(rgb.copy(), dim, 0)
+    band = min(band_px, image.shape[0] // 2)
+    difference = image[-1] - image[0]
+    padded = np.pad(difference, ((2, 2), (0, 0)), mode="edge")
+    samples = [padded[offset : offset + difference.shape[0]] for offset in range(5)]
+    correction = np.average(samples, axis=0, weights=[1, 2, 3, 2, 1]).astype(np.float32) / 2
+    t = np.linspace(1, 0, band, dtype=np.float32)
+    taper = (t * t * (3 - 2 * t))[:, None, None]
+    image[:band] += taper * correction
+    image[-band:] -= taper[::-1] * correction
+    return np.clip(np.moveaxis(image, 0, dim), 0, 255)
+
+
 # ---------------------------------------------------------------------------
 # Objective Mathematical Seam & Lighting Auditor
 # ---------------------------------------------------------------------------
 
-def audit_tile(rgb: np.ndarray) -> Dict[str, float]:
+def audit_tile(rgb: np.ndarray, grid: Optional[GridSpec] = None, axis: str = "xy") -> Dict[str, Any]:
     h, w, _ = rgb.shape
     ycbcr = rgb_to_ycbcr(rgb)
     # Weight Y=1.0, Cb/Cr=0.7 for boundary jump evaluation
@@ -645,7 +699,7 @@ def audit_tile(rgb: np.ndarray) -> Dict[str, float]:
     y_ch = ycbcr[:, :, 0]
     drift_x = abs(float(np.mean(y_ch[:, :strip_w])) - float(np.mean(y_ch[:, -strip_w:])))
     drift_y = abs(float(np.mean(y_ch[:strip_h, :])) - float(np.mean(y_ch[-strip_h:, :])))
-    max_drift = max(drift_x, drift_y)
+    max_drift = max(drift_x, drift_y) if axis == "xy" else (drift_x if axis == "x" else drift_y)
 
     # Radial vignette delta (center 50% vs outer 20% ring)
     cy0, cy1 = int(round(0.25 * h)), int(round(0.75 * h))
@@ -663,35 +717,37 @@ def audit_tile(rgb: np.ndarray) -> Dict[str, float]:
     grad_mag = np.hypot(gx, gy)
     band_px = max(4, int(round(0.04 * min(h, w))))
     seam_band = np.zeros((h, w), dtype=bool)
-    seam_band[:, :band_px] = True
-    seam_band[:, -band_px:] = True
-    seam_band[:band_px, :] = True
-    seam_band[-band_px:, :] = True
+    if "x" in axis:
+        x_band = min(band_px if axis == "xy" else max(1, round(0.04 * w)), max(1, (w - 1) // 2))
+        seam_band[:, :x_band] = seam_band[:, -x_band:] = True
+    if "y" in axis:
+        y_band = min(band_px if axis == "xy" else max(1, round(0.04 * h)), max(1, (h - 1) // 2))
+        seam_band[:y_band, :] = seam_band[-y_band:, :] = True
     seam_grad = float(np.mean(grad_mag[seam_band]))
-    int_grad = float(np.mean(grad_mag[~seam_band]))
+    int_grad = float(np.mean(grad_mag[~seam_band])) if (~seam_band).any() else seam_grad
     sharpness_ratio = seam_grad / max(int_grad, 1e-5)
 
     # Verdict
+    active_ratio = max(seam_ratio_x, seam_ratio_y) if axis == "xy" else (seam_ratio_x if axis == "x" else seam_ratio_y)
+    active_vignette = vignette_delta if axis == "xy" else 0.0
     if (
-        seam_ratio_x <= 1.25
-        and seam_ratio_y <= 1.25
+        active_ratio <= 1.25
         and max_drift <= 8.0
-        and vignette_delta <= 10.0
+        and active_vignette <= 10.0
         and sharpness_ratio >= 0.75
     ):
         verdict = "PASS"
     elif (
-        seam_ratio_x <= 1.40
-        and seam_ratio_y <= 1.40
+        active_ratio <= 1.40
         and max_drift <= 12.0
-        and vignette_delta <= 14.0
+        and active_vignette <= 14.0
         and sharpness_ratio >= 0.65
     ):
         verdict = "WARN"
     else:
         verdict = "FAIL"
 
-    return {
+    metrics = {
         "verdict": verdict,
         "width": int(w),
         "height": int(h),
@@ -703,6 +759,15 @@ def audit_tile(rgb: np.ndarray) -> Dict[str, float]:
         "vignette_delta": round(vignette_delta, 3),
         "seam_sharpness_ratio": round(sharpness_ratio, 4),
     }
+    if axis != "xy":
+        metrics["axis"] = axis
+    if grid is not None:
+        geometry = audit_grid(y_ch, grid, axis)
+        metrics["photometric_verdict"] = verdict
+        metrics["geometry"] = geometry
+        if geometry["verdict"] != "PASS":
+            metrics["verdict"] = "FAIL"
+    return metrics
 
 
 # ---------------------------------------------------------------------------
@@ -724,39 +789,50 @@ def _load_font(size: int) -> ImageFont.ImageFont:
     return ImageFont.load_default()
 
 
-def _make_t_junction_crop(rgb: np.ndarray, out_size: int) -> Image.Image:
+def _fit_proof_card(img: Image.Image, size: int) -> Image.Image:
+    img.thumbnail((size, size), Image.Resampling.LANCZOS)
+    card = Image.new("RGB", (size, size), (17, 22, 28))
+    card.paste(img, ((size - img.width) // 2, (size - img.height) // 2))
+    return card
+
+
+def _make_t_junction_crop(rgb: np.ndarray, out_size: int, axis: str = "xy") -> Image.Image:
     """Tiles 2x2 and extracts the exact center 50% crop (zoomed 2x to out_size)
     with small outer tick marks pointing to the seam axes."""
     arr = np.clip(np.rint(rgb), 0, 255).astype(np.uint8)
     tile = Image.fromarray(arr, mode="RGB")
     w, h = tile.size
-    two = Image.new("RGB", (w * 2, h * 2))
-    two.paste(tile, (0, 0))
-    two.paste(tile, (w, 0))
-    two.paste(tile, (0, h))
-    two.paste(tile, (w, h))
-
-    crop = two.crop((w // 2, h // 2, w + w // 2, h + h // 2)).resize(
-        (out_size, out_size), Image.Resampling.BICUBIC
-    )
+    nx, ny = 1 + int("x" in axis), 1 + int("y" in axis)
+    two = Image.new("RGB", (w * nx, h * ny))
+    for y in range(ny):
+        for x in range(nx):
+            two.paste(tile, (x * w, y * h))
+    left, top = (nx - 1) * (w // 2), (ny - 1) * (h // 2)
+    crop = two.crop((left, top, left + w, top + h))
+    if axis == "xy":
+        crop = crop.resize((out_size, out_size), Image.Resampling.BICUBIC)
+    else:
+        crop = _fit_proof_card(crop, out_size)
     draw = ImageDraw.Draw(crop)
     tick = 14
     mid = out_size // 2
     col = (255, 196, 64)
     # Subtle outer tick indicators only (never draw lines over the seam itself)
-    draw.line([(mid, 0), (mid, tick)], fill=col, width=3)
-    draw.line([(mid, out_size - tick), (mid, out_size)], fill=col, width=3)
-    draw.line([(0, mid), (tick, mid)], fill=col, width=3)
-    draw.line([(out_size - tick, mid), (out_size, mid)], fill=col, width=3)
+    if "x" in axis:
+        draw.line([(mid, 0), (mid, tick)], fill=col, width=3)
+        draw.line([(mid, out_size - tick), (mid, out_size)], fill=col, width=3)
+    if "y" in axis:
+        draw.line([(0, mid), (tick, mid)], fill=col, width=3)
+        draw.line([(out_size - tick, mid), (out_size, mid)], fill=col, width=3)
     return crop
 
 
 def render_proof_sheet(
     final_rgb: np.ndarray,
-    final_metrics: Dict[str, float],
+    final_metrics: Dict[str, Any],
     out_path: Path,
     raw_rgb: Optional[np.ndarray] = None,
-    raw_metrics: Optional[Dict[str, float]] = None,
+    raw_metrics: Optional[Dict[str, Any]] = None,
 ) -> None:
     pad = 28
     card_sz = 360
@@ -764,11 +840,18 @@ def render_proof_sheet(
     n_top = 3 if raw_rgb is not None else 2
     top_w = n_top * card_sz + (n_top - 1) * pad
     canvas_w = max(top_w, wall_sz) + 2 * pad
-    header_h = 84
+    axis = final_metrics.get("axis", "xy")
+    geometry = final_metrics.get("geometry")
+    header_h = 108 if geometry else 84
     label_h = 34
-    wall_tile = wall_sz // 3
-    actual_wall = wall_tile * 3
-    canvas_h = header_h + label_h + card_sz + pad + label_h + actual_wall + pad
+    nx, ny = (3 if "x" in axis else 1), (3 if "y" in axis else 1)
+    h, w = final_rgb.shape[:2]
+    if axis == "xy":
+        tile_w = tile_h = wall_sz // 3
+    else:
+        scale = min(wall_sz / (nx * w), wall_sz / (ny * h))
+        tile_w, tile_h = max(1, round(w * scale)), max(1, round(h * scale))
+    canvas_h = header_h + label_h + card_sz + pad + label_h + tile_h * ny + pad
 
     canvas = Image.new("RGB", (canvas_w, canvas_h), (17, 22, 28))
     draw = ImageDraw.Draw(canvas)
@@ -778,32 +861,50 @@ def render_proof_sheet(
 
     verdict = final_metrics["verdict"]
     v_col = (72, 214, 132) if verdict == "PASS" else ((246, 189, 65) if verdict == "WARN" else (240, 88, 88))
-    draw.text((pad, 16), f"ORTHO-TILE PROOF SHEET  [{verdict}]", fill=v_col, font=f_title)
+    scope = "" if axis == "xy" else f"  {axis.upper()}-ONLY"
+    draw.text((pad, 16), f"ORTHO-TILE PROOF SHEET{scope}  [{verdict}]", fill=v_col, font=f_title)
+    seam_fields = "  ".join(f"seam_{a}={final_metrics[f'seam_ratio_{a}']}" for a in axis)
     summary = (
-        f"seam_x={final_metrics['seam_ratio_x']}  seam_y={final_metrics['seam_ratio_y']}  "
-        f"drift={final_metrics['max_edge_luma_drift']}  vignette={final_metrics['vignette_delta']}  "
+        f"{seam_fields}  drift={final_metrics['max_edge_luma_drift']}  "
         f"sharpness={final_metrics['seam_sharpness_ratio']}"
     )
+    if axis == "xy":
+        summary += f"  vignette={final_metrics['vignette_delta']}"
     draw.text((pad, 50), summary, fill=(186, 198, 212), font=f_sub)
+    if geometry:
+        counts = "  ".join(
+            f"{axis.upper()}: {data['detected_count']}/{data['expected_count']}"
+            for axis, data in geometry.get("axes", {}).items()
+        )
+        if geometry.get("courses"):
+            labels = "".join(course["label"] or "?" for course in geometry["courses"][:20])
+            counts = f"Courses {labels}"
+            if geometry["wrap_offset_px"] is not None:
+                counts += f"  wrap shift {geometry['wrap_offset_px']} px"
+        failures = ", ".join(geometry["failures"][:3])
+        if len(geometry["failures"]) > 3:
+            failures += " (see report)"
+        draw.text((pad, 76), f"Grid {geometry['verdict']}  {counts}  {failures}", fill=(186, 198, 212), font=f_sub)
 
     y_top = header_h
+    tile = Image.fromarray(np.clip(np.rint(final_rgb), 0, 255).astype(np.uint8))
+    pair_label = "2x2 T-Junction" if axis == "xy" else f"{axis.upper()} Seam"
     cards = [
         (
             "1. Final 1x1 Tile",
-            Image.fromarray(np.clip(np.rint(final_rgb), 0, 255).astype(np.uint8)).resize(
-                (card_sz, card_sz), Image.Resampling.LANCZOS
-            ),
+            tile.resize((card_sz, card_sz), Image.Resampling.LANCZOS) if axis == "xy" else _fit_proof_card(tile.copy(), card_sz),
         ),
         (
-            "2. Final 2x2 T-Junction (2x Zoom)",
-            _make_t_junction_crop(final_rgb, card_sz),
+            f"2. Final {pair_label}",
+            _make_t_junction_crop(final_rgb, card_sz, axis),
         ),
     ]
     if raw_rgb is not None:
-        raw_lbl = "3. Raw Before 2x2 T-Junction"
+        raw_lbl = f"3. Raw Before {pair_label}"
         if raw_metrics is not None:
-            raw_lbl += f" (sx={raw_metrics['seam_ratio_x']}, sy={raw_metrics['seam_ratio_y']})"
-        cards.append((raw_lbl, _make_t_junction_crop(raw_rgb, card_sz)))
+            ratios = ", ".join(f"s{a}={raw_metrics[f'seam_ratio_{a}']}" for a in axis)
+            raw_lbl += f" ({ratios})"
+        cards.append((raw_lbl, _make_t_junction_crop(raw_rgb, card_sz, axis)))
 
     x_start = (canvas_w - (len(cards) * card_sz + (len(cards) - 1) * pad)) // 2
     for idx, (lbl, img) in enumerate(cards):
@@ -812,20 +913,18 @@ def render_proof_sheet(
         canvas.paste(img, (cx, y_top + label_h))
 
     y_wall_lbl = y_top + label_h + card_sz + pad
-    wx_start = (canvas_w - actual_wall) // 2
+    wx_start = (canvas_w - tile_w * nx) // 2
     draw.text(
         (wx_start, y_wall_lbl),
-        "4. Seamless 3x3 Tiling Wall (Check for Checkerboard Drift & Hero Polka-Dots)",
+        f"{ny}x{nx} Tiling Preview",
         fill=(224, 232, 240),
         font=f_lbl,
     )
-    tile_s = Image.fromarray(np.clip(np.rint(final_rgb), 0, 255).astype(np.uint8)).resize(
-        (wall_tile, wall_tile), Image.Resampling.LANCZOS
-    )
+    tile_s = tile.resize((tile_w, tile_h), Image.Resampling.LANCZOS)
     wy = y_wall_lbl + label_h
-    for gy in range(3):
-        for gx in range(3):
-            canvas.paste(tile_s, (wx_start + gx * wall_tile, wy + gy * wall_tile))
+    for gy in range(ny):
+        for gx in range(nx):
+            canvas.paste(tile_s, (wx_start + gx * tile_w, wy + gy * tile_h))
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     canvas.save(out_path, format="JPEG", quality=93, subsampling=0)
@@ -835,7 +934,7 @@ def _rgb_to_data_uri(rgb: np.ndarray, max_dim: int = 1024) -> str:
     arr = np.clip(np.rint(rgb), 0, 255).astype(np.uint8)
     img = Image.fromarray(arr, mode="RGB")
     if img.width > max_dim or img.height > max_dim:
-        img = img.resize((max_dim, max_dim), Image.Resampling.LANCZOS)
+        img.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
     buf = io.BytesIO()
     img.save(buf, format="PNG")
     b64 = base64.b64encode(buf.getvalue()).decode("ascii")
@@ -845,9 +944,9 @@ def _rgb_to_data_uri(rgb: np.ndarray, max_dim: int = 1024) -> str:
 def export_html_inspector(
     html_out: Path,
     final_rgb: np.ndarray,
-    final_metrics: Dict[str, float],
+    final_metrics: Dict[str, Any],
     raw_rgb: Optional[np.ndarray] = None,
-    raw_metrics: Optional[Dict[str, float]] = None,
+    raw_metrics: Optional[Dict[str, Any]] = None,
     title: str = "Ortho-Tile Seamless Inspector",
 ) -> None:
     template_path = Path(__file__).resolve().parent / "tile_inspector.html"
@@ -870,7 +969,7 @@ def export_html_inspector(
     html_out.write_text(html_text, encoding="utf-8")
 
 
-def write_cross_guide(rolled_rgb: np.ndarray, out_path: Path, band_ratio: float) -> None:
+def write_cross_guide(rolled_rgb: np.ndarray, out_path: Path, band_ratio: float, axis: str = "xy") -> None:
     h, w, _ = rolled_rgb.shape
     cy, cx = h // 2, w // 2
     band_half = max(32, int(round(min(h, w) * band_ratio)))
@@ -879,25 +978,32 @@ def write_cross_guide(rolled_rgb: np.ndarray, out_path: Path, band_ratio: float)
     draw = ImageDraw.Draw(img)
     # Dashed outer boundary of editable cross band
     c_band = (70, 200, 255)
-    draw.rectangle([(0, cy - band_half), (w - 1, cy + band_half)], outline=c_band, width=2)
-    draw.rectangle([(cx - band_half, 0), (cx + band_half, h - 1)], outline=c_band, width=2)
-    # Center seam tick marks
     c_seam = (255, 92, 92)
-    draw.line([(cx, 0), (cx, 28)], fill=c_seam, width=3)
-    draw.line([(cx, h - 28), (cx, h)], fill=c_seam, width=3)
-    draw.line([(0, cy), (28, cy)], fill=c_seam, width=3)
-    draw.line([(w - 28, cy), (w, cy)], fill=c_seam, width=3)
+    if "x" in axis:
+        band = band_half if axis == "xy" else single_band(w, band_ratio)
+        draw.rectangle([(cx - band, 0), (cx + band, h - 1)], outline=c_band, width=2)
+        draw.line([(cx, 0), (cx, 28)], fill=c_seam, width=3)
+        draw.line([(cx, h - 28), (cx, h)], fill=c_seam, width=3)
+    if "y" in axis:
+        band = band_half if axis == "xy" else single_band(h, band_ratio)
+        draw.rectangle([(0, cy - band), (w - 1, cy + band)], outline=c_band, width=2)
+        draw.line([(0, cy), (28, cy)], fill=c_seam, width=3)
+        draw.line([(w - 28, cy), (w, cy)], fill=c_seam, width=3)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     img.save(out_path, format="JPEG", quality=92)
 
 
-def write_cross_mask(shape_hw: Tuple[int, int], out_path: Path, band_ratio: float) -> None:
+def write_cross_mask(shape_hw: Tuple[int, int], out_path: Path, band_ratio: float, axis: str = "xy") -> None:
     h, w = shape_hw
     cy, cx = h // 2, w // 2
     band_half = max(32, int(round(min(h, w) * band_ratio)))
     mask = np.zeros((h, w), dtype=np.uint8)
-    mask[cy - band_half : cy + band_half, :] = 255
-    mask[:, cx - band_half : cx + band_half] = 255
+    if "x" in axis:
+        band = band_half if axis == "xy" else single_band(w, band_ratio)
+        mask[:, cx - band : cx + band] = 255
+    if "y" in axis:
+        band = band_half if axis == "xy" else single_band(h, band_ratio)
+        mask[cy - band : cy + band, :] = 255
     out_path.parent.mkdir(parents=True, exist_ok=True)
     Image.fromarray(mask, mode="L").save(out_path, format="PNG")
 
@@ -906,21 +1012,67 @@ def write_cross_mask(shape_hw: Tuple[int, int], out_path: Path, band_ratio: floa
 # Subcommand Handlers
 # ---------------------------------------------------------------------------
 
-def cmd_prepare_cross(args: argparse.Namespace) -> int:
-    raw = load_rgb(Path(args.input), target_size=args.size)
-    raw_metrics = audit_tile(raw)
-    detrended = detrend_lighting(raw, luma_strength=args.detrend_luma, chroma_strength=args.detrend_chroma)
-    h, w, _ = detrended.shape
-    rolled = np.roll(np.roll(detrended, h // 2, axis=0), w // 2, axis=1)
+def print_report(report, args):
+    if not args.summary:
+        print(json.dumps(report, indent=2))
+        return
+    metrics = report.get("final") or report["raw_metrics"]
+    brief = {"axis": args.axis, "verdict": metrics["verdict"]}
+    brief["seam_ratio"] = {axis: metrics[f"seam_ratio_{axis}"] for axis in args.axis}
+    if metrics.get("geometry"):
+        geometry = metrics["geometry"]
+        brief["geometry"] = geometry["verdict"]
+        if geometry["failures"]:
+            brief["failures"] = geometry["failures"][:4]
+            brief["failure_count"] = len(geometry["failures"])
+    if "anchor_correlation" in report:
+        brief["anchor_correlation"] = report["anchor_correlation"]
+    if report.get("out_rolled"):
+        brief["out_rolled"] = report["out_rolled"]
+    if getattr(args, "report", None):
+        brief["report"] = args.report
+    print(json.dumps(brief, separators=(",", ":")))
 
+
+def save_report(report, destination):
+    if destination:
+        path = Path(destination)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def finish_audit(args, report, final_rgb, raw_rgb, title):
+    final_metrics = report["final"]
+    raw_metrics = report.get("raw")
+    save_report(report, args.report)
+    if args.proof:
+        render_proof_sheet(final_rgb, final_metrics, Path(args.proof), raw_rgb=raw_rgb, raw_metrics=raw_metrics)
+    if args.html:
+        export_html_inspector(Path(args.html), final_rgb, final_metrics, raw_rgb, raw_metrics, title)
+    print_report(report, args)
+    return int((args.grid_spec is not None or args.axis != "xy") and final_metrics["verdict"] != "PASS")
+
+
+def cmd_prepare_cross(args: argparse.Namespace) -> int:
+    raw = load_working_rgb(Path(args.input), args.size, args.axis)
+    raw_metrics = audit_tile(raw, args.grid_spec, args.axis)
+    h, w, _ = raw.shape
+    if args.axis == "xy":
+        source = detrend_lighting(raw, luma_strength=args.detrend_luma, chroma_strength=args.detrend_chroma)
+        rolled = np.roll(source, (h // 2, w // 2), axis=(0, 1))
+    else:
+        dim = 1 if args.axis == "x" else 0
+        rolled = np.roll(raw, raw.shape[dim] // 2, axis=dim)
     save_rgb(rolled, Path(args.out_rolled))
     if args.out_mask:
-        write_cross_mask((h, w), Path(args.out_mask), args.band_ratio)
+        write_cross_mask((h, w), Path(args.out_mask), args.band_ratio, args.axis)
     if args.out_guide:
-        write_cross_guide(rolled, Path(args.out_guide), args.band_ratio)
+        write_cross_guide(rolled, Path(args.out_guide), args.band_ratio, args.axis)
 
-    print(json.dumps({"stage": "prepare-cross", "raw_metrics": raw_metrics, "out_rolled": args.out_rolled}, indent=2))
-    return 0
+    report = {"stage": "prepare-cross", "raw_metrics": raw_metrics, "out_rolled": args.out_rolled}
+    save_report(report, args.report)
+    print_report(report, args)
+    return int(args.grid_spec is not None and raw_metrics["geometry"]["verdict"] != "PASS")
 
 
 def cmd_fuse_cross(args: argparse.Namespace) -> int:
@@ -935,137 +1087,88 @@ def cmd_fuse_cross(args: argparse.Namespace) -> int:
             dtype=np.float32,
         )
 
-    final_rgb, anchor_corr = fuse_cross_edit(
-        rolled,
-        healed,
-        band_ratio=args.band_ratio,
-        core_ratio=args.core_ratio,
-    )
+    if args.axis == "xy":
+        final_rgb, anchor_corr = fuse_cross_edit(rolled, healed, args.band_ratio, args.core_ratio)
+    else:
+        final_rgb, anchor_corr = fuse_single_edit(rolled, healed, args.axis, args.band_ratio, args.core_ratio)
     save_rgb(final_rgb, Path(args.out))
+    final_rgb = load_rgb(Path(args.out))
 
     raw_rgb = load_rgb(Path(args.compare_raw), target_size=w if w == h else None) if args.compare_raw else None
-    raw_metrics = audit_tile(raw_rgb) if raw_rgb is not None else None
-    final_metrics = audit_tile(final_rgb)
+    raw_metrics = audit_tile(raw_rgb, args.grid_spec, args.axis) if raw_rgb is not None else None
+    final_metrics = audit_tile(final_rgb, args.grid_spec, args.axis)
 
     report = {
-        "mode": "Mode A (AI Cross-Heal + Perimeter Lock)",
+        "mode": "Mode A (AI Cross-Heal + Perimeter Lock)" if args.axis == "xy" else "Mode A (AI Strip Heal)",
         "anchor_correlation": round(anchor_corr, 4),
         "raw": raw_metrics,
         "final": final_metrics,
     }
-    if args.report:
-        rp = Path(args.report)
-        rp.parent.mkdir(parents=True, exist_ok=True)
-        rp.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
-    if args.proof:
-        render_proof_sheet(final_rgb, final_metrics, Path(args.proof), raw_rgb=raw_rgb, raw_metrics=raw_metrics)
-    if args.html:
-        export_html_inspector(
-            Path(args.html),
-            final_rgb,
-            final_metrics,
-            raw_rgb=raw_rgb,
-            raw_metrics=raw_metrics,
-            title=f"Ortho-Tile QA — {Path(args.out).name}",
-        )
-
-    print(json.dumps(report, indent=2))
-    return 0
+    return finish_audit(args, report, final_rgb, raw_rgb, f"Ortho-Tile QA — {Path(args.out).name}")
 
 
 def cmd_heal_offline(args: argparse.Namespace) -> int:
-    raw = load_rgb(Path(args.input), target_size=args.size)
-    raw_metrics = audit_tile(raw)
-    detrended = detrend_lighting(raw, luma_strength=args.detrend_luma, chroma_strength=args.detrend_chroma)
-    h, w, _ = detrended.shape
-    cy, cx = h // 2, w // 2
-    band_half = max(32, int(round(min(h, w) * args.band_ratio)))
-    core_half = max(16, int(round(band_half * 0.45)))
-
-    rolled = np.roll(np.roll(detrended, cy, axis=0), cx, axis=1)
-    healed_h = quilt_horizontal_seam(rolled, band_half=band_half, core_half=core_half)
-    healed_hv = quilt_vertical_seam(healed_h, band_half=band_half, core_half=core_half)
-    final_rgb = np.roll(np.roll(healed_hv, -cy, axis=0), -cx, axis=1)
-
-    m_check = audit_tile(final_rgb)
-    if m_check["max_edge_luma_drift"] > 4.0 or m_check["vignette_delta"] > 5.0:
-        final_rgb = detrend_lighting(final_rgb, luma_strength=0.45, chroma_strength=0.25)
+    raw = load_working_rgb(Path(args.input), args.size, args.axis)
+    raw_metrics = audit_tile(raw, args.grid_spec, args.axis)
+    if args.axis != "xy":
+        final_rgb = heal_single_wrap(raw, args.axis, args.edge_band)
+    else:
+        detrended = detrend_lighting(raw, luma_strength=args.detrend_luma, chroma_strength=args.detrend_chroma)
+        h, w, _ = detrended.shape
+        cy, cx = h // 2, w // 2
+        band_half = max(32, int(round(min(h, w) * args.band_ratio)))
+        core_half = max(16, int(round(band_half * 0.45)))
+        rolled = np.roll(detrended, (cy, cx), axis=(0, 1))
+        healed_h = quilt_horizontal_seam(rolled, band_half=band_half, core_half=core_half)
+        healed_hv = quilt_vertical_seam(healed_h, band_half=band_half, core_half=core_half)
+        final_rgb = np.roll(healed_hv, (-cy, -cx), axis=(0, 1))
+        m_check = audit_tile(final_rgb)
+        if m_check["max_edge_luma_drift"] > 4.0 or m_check["vignette_delta"] > 5.0:
+            final_rgb = detrend_lighting(final_rgb, luma_strength=0.45, chroma_strength=0.25)
 
     save_rgb(final_rgb, Path(args.out))
-    final_metrics = audit_tile(final_rgb)
+    final_rgb = load_rgb(Path(args.out))
+    final_metrics = audit_tile(final_rgb, args.grid_spec, args.axis)
     report = {
-        "mode": "Mode B (Offline Toroidal Min-Cut Quilting)",
+        "mode": "Mode B (Offline Toroidal Min-Cut Quilting)" if args.axis == "xy" else "Offline Single-Axis Edge Correction",
         "raw": raw_metrics,
         "final": final_metrics,
     }
-    if args.report:
-        rp = Path(args.report)
-        rp.parent.mkdir(parents=True, exist_ok=True)
-        rp.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
-    if args.proof:
-        render_proof_sheet(final_rgb, final_metrics, Path(args.proof), raw_rgb=raw, raw_metrics=raw_metrics)
-    if args.html:
-        export_html_inspector(
-            Path(args.html),
-            final_rgb,
-            final_metrics,
-            raw_rgb=raw,
-            raw_metrics=raw_metrics,
-            title=f"Ortho-Tile Offline QA — {Path(args.out).name}",
-        )
-
-    print(json.dumps(report, indent=2))
-    return 0
+    return finish_audit(args, report, final_rgb, raw, f"Ortho-Tile Offline QA — {Path(args.out).name}")
 
 
 def cmd_audit(args: argparse.Namespace) -> int:
     tile = load_rgb(Path(args.input))
     h, w, _ = tile.shape
-    final_metrics = audit_tile(tile)
+    final_metrics = audit_tile(tile, args.grid_spec, args.axis)
     raw_rgb = load_rgb(Path(args.compare_raw), target_size=w if w == h else None) if args.compare_raw else None
-    raw_metrics = audit_tile(raw_rgb) if raw_rgb is not None else None
+    raw_metrics = audit_tile(raw_rgb, args.grid_spec, args.axis) if raw_rgb is not None else None
 
     report = {
         "mode": "Standalone Audit",
         "raw": raw_metrics,
         "final": final_metrics,
     }
-    if args.report:
-        rp = Path(args.report)
-        rp.parent.mkdir(parents=True, exist_ok=True)
-        rp.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
-    if args.proof:
-        render_proof_sheet(tile, final_metrics, Path(args.proof), raw_rgb=raw_rgb, raw_metrics=raw_metrics)
-    if args.html:
-        export_html_inspector(
-            Path(args.html),
-            tile,
-            final_metrics,
-            raw_rgb=raw_rgb,
-            raw_metrics=raw_metrics,
-            title=f"Ortho-Tile Audit — {Path(args.input).name}",
-        )
-
-    print(json.dumps(report, indent=2))
-    return 0
+    return finish_audit(args, report, tile, raw_rgb, f"Ortho-Tile Audit — {Path(args.input).name}")
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="Ortho-Tile True Four-Way Seamless Texture Pipeline")
+    p = argparse.ArgumentParser(description="Ortho-Tile one-axis and four-way texture pipeline")
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    pc = sub.add_parser("prepare-cross", help="Detrend lighting & roll (W/2, H/2) to expose seams at center '+'")
+    pc = sub.add_parser("prepare-cross", help="Roll the selected axes to expose their seams for editing")
     pc.add_argument("--in", dest="input", required=True)
     pc.add_argument("--out-rolled", required=True)
     pc.add_argument("--out-mask", default=None)
     pc.add_argument("--out-guide", default=None)
-    pc.add_argument("--size", type=int, default=1024)
+    pc.add_argument("--report", help="Save the complete preflight diagnostics to JSON")
+    pc.add_argument("--size", type=int, help="XY square size (default 1024), or longest edge for single-axis resizing")
     pc.add_argument("--detrend-luma", type=float, default=0.90)
     pc.add_argument("--detrend-chroma", type=float, default=0.65)
     pc.add_argument("--band-ratio", type=float, default=0.24)
     pc.set_defaults(func=cmd_prepare_cross)
 
-    fc = sub.add_parser("fuse-cross", help="Anchor AI cross-heal to outer quadrants, close wrap & unroll")
+    fc = sub.add_parser("fuse-cross", help="Fuse a repaired center seam or cross, then unroll")
     fc.add_argument("--rolled", required=True)
     fc.add_argument("--healed", required=True)
     fc.add_argument("--out", required=True)
@@ -1077,16 +1180,17 @@ def build_parser() -> argparse.ArgumentParser:
     fc.add_argument("--core-ratio", type=float, default=0.11)
     fc.set_defaults(func=cmd_fuse_cross)
 
-    ho = sub.add_parser("heal-offline", help="Zero-API offline toroidal min-cut quilting + Laplacian blend")
+    ho = sub.add_parser("heal-offline", help="Correct single-axis edge bands or quilt XY seams")
     ho.add_argument("--in", dest="input", required=True)
     ho.add_argument("--out", required=True)
-    ho.add_argument("--size", type=int, default=1024)
+    ho.add_argument("--size", type=int, help="XY square size (default 1024), or longest edge for single-axis resizing")
+    ho.add_argument("--edge-band", type=int, default=8, help="Single-axis offline correction width per edge, in pixels")
     ho.add_argument("--proof", default=None)
     ho.add_argument("--report", default=None)
     ho.add_argument("--html", default=None)
     ho.add_argument("--detrend-luma", type=float, default=0.90)
     ho.add_argument("--detrend-chroma", type=float, default=0.65)
-    ho.add_argument("--band-ratio", type=float, default=0.22)
+    ho.add_argument("--band-ratio", type=float, default=0.22, help="Donor band ratio for the XY repair")
     ho.set_defaults(func=cmd_heal_offline)
 
     au = sub.add_parser("audit", help="Audit an existing texture and generate proof sheet / HTML")
@@ -1097,12 +1201,41 @@ def build_parser() -> argparse.ArgumentParser:
     au.add_argument("--html", default=None)
     au.set_defaults(func=cmd_audit)
 
+    for command in (pc, fc, ho, au):
+        command.add_argument("--axis", choices=("xy", "x", "y"), default="xy", help="Repeat and check these axes (default: xy)")
+        command.add_argument("--summary", action="store_true", help="Print brief JSON; --report still writes full diagnostics")
+        command.add_argument(
+            "--grid", choices=("joints", "openings", "staggered"), help="Select a required geometry check"
+        )
+        command.add_argument(
+            "--grid-size", type=int, nargs=2, metavar=("COLUMNS", "ROWS"), help="Number of grid periods on X and Y"
+        )
+        command.add_argument(
+            "--grid-phase", type=float, nargs=2, metavar=("X", "Y"),
+            help="First feature center on each axis, in periods from the tile edge (default: 0.5 0.5)",
+        )
+
     return p
 
 
 def main() -> int:
     parser = build_parser()
     args = parser.parse_args()
+    if getattr(args, "size", None) is not None and args.size < 2:
+        parser.error("--size must be at least 2")
+    if getattr(args, "edge_band", 1) < 1:
+        parser.error("--edge-band must be positive")
+    if args.grid:
+        if args.grid_size is None or min(args.grid_size) < 1:
+            parser.error("--grid requires --grid-size COLUMNS ROWS with positive integers")
+        phase = (0.5, 0.5) if args.grid_phase is None else args.grid_phase
+        if not all(0 <= value < 1 for value in phase):
+            parser.error("--grid-phase values must be at least 0 and less than 1")
+        args.grid_spec = GridSpec(args.grid, *args.grid_size, *phase)
+    else:
+        if args.grid_size is not None or args.grid_phase is not None:
+            parser.error("--grid-size and --grid-phase require --grid")
+        args.grid_spec = None
     return args.func(args)
 
 
