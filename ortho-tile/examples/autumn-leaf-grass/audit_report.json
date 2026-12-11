@@ -1,0 +1,27 @@
+{
+  "mode": "Mode B (Offline Toroidal Min-Cut Quilting)",
+  "raw": {
+    "verdict": "FAIL",
+    "width": 1024,
+    "height": 1024,
+    "seam_ratio_x": 1.657,
+    "seam_ratio_y": 1.7675,
+    "edge_luma_drift_x": 0.763,
+    "edge_luma_drift_y": 1.632,
+    "max_edge_luma_drift": 1.632,
+    "vignette_delta": 0.189,
+    "seam_sharpness_ratio": 0.9979
+  },
+  "final": {
+    "verdict": "PASS",
+    "width": 1024,
+    "height": 1024,
+    "seam_ratio_x": 1.0923,
+    "seam_ratio_y": 0.9129,
+    "edge_luma_drift_x": 1.229,
+    "edge_luma_drift_y": 0.415,
+    "max_edge_luma_drift": 1.229,
+    "vignette_delta": 0.525,
+    "seam_sharpness_ratio": 0.9957
+  }
+}

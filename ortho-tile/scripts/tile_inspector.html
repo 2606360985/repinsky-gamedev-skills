@@ -1,0 +1,561 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Ortho-Tile — Seamless Texture Inspector</title>
+  <style>
+    :root {
+      --bg: #0f141a;
+      --panel: #171f29;
+      --border: #2a3646;
+      --text: #e6edf5;
+      --muted: #8fa3b8;
+      --accent: #38bdf8;
+      --pass: #4ade80;
+      --warn: #fbbf24;
+      --fail: #f87171;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      overflow: hidden;
+      user-select: none;
+    }
+    .app {
+      display: grid;
+      grid-template-rows: 54px 1fr;
+      height: 100%;
+    }
+    .topbar {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 0 16px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      overflow-x: auto;
+      white-space: nowrap;
+    }
+    .brand {
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      font-size: 15px;
+      color: #fff;
+      margin-right: 6px;
+    }
+    .badge {
+      font-size: 11px;
+      font-weight: 700;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: #233040;
+      color: var(--accent);
+      border: 1px solid #32465e;
+    }
+    .badge.pass { color: var(--pass); border-color: rgba(74, 222, 128, 0.35); background: rgba(74, 222, 128, 0.1); }
+    .badge.warn { color: var(--warn); border-color: rgba(251, 191, 36, 0.35); background: rgba(251, 191, 36, 0.1); }
+    .badge.fail { color: var(--fail); border-color: rgba(248, 113, 113, 0.35); background: rgba(248, 113, 113, 0.1); }
+    .sep {
+      width: 1px;
+      height: 22px;
+      background: var(--border);
+      flex-shrink: 0;
+    }
+    button, label.btn {
+      background: #222d3a;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 10px;
+      font-size: 12px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: background 0.15s, border-color 0.15s;
+    }
+    button:hover, label.btn:hover { background: #2a3748; border-color: #41556d; }
+    button.active {
+      background: rgba(56, 189, 248, 0.16);
+      border-color: var(--accent);
+      color: #fff;
+    }
+    input[type="file"] { display: none; }
+    .ctrl {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    input[type="range"] { width: 92px; accent-color: var(--accent); }
+    .viewport {
+      position: relative;
+      overflow: hidden;
+      background: #0b0f14;
+      cursor: grab;
+    }
+    .viewport:active { cursor: grabbing; }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+    .hud {
+      position: absolute;
+      left: 14px;
+      bottom: 14px;
+      background: rgba(20, 27, 36, 0.88);
+      backdrop-filter: blur(8px);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 14px;
+      font-size: 12px;
+      line-height: 1.55;
+      pointer-events: none;
+      min-width: 280px;
+    }
+    .hud-title {
+      font-weight: 700;
+      color: #fff;
+      margin-bottom: 4px;
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .metrics-grid {
+      display: grid;
+      grid-template-columns: auto auto;
+      column-gap: 16px;
+      row-gap: 2px;
+      color: var(--muted);
+    }
+    .metrics-grid b { color: var(--text); font-weight: 600; text-align: right; }
+    .drop-hint {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      pointer-events: none;
+      color: var(--muted);
+      font-size: 15px;
+      text-align: center;
+    }
+    .drop-overlay {
+      position: absolute;
+      inset: 16px;
+      border: 2px dashed var(--accent);
+      border-radius: 14px;
+      background: rgba(56, 189, 248, 0.08);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      font-size: 18px;
+      font-weight: 600;
+      color: #fff;
+      pointer-events: none;
+    }
+    .drop-overlay.show { display: flex; }
+  </style>
+</head>
+<body>
+<div class="app">
+  <div class="topbar">
+    <span class="brand" id="titleText">ORTHO-TILE INSPECTOR</span>
+    <span class="badge" id="verdictBadge">NO TILE</span>
+    <div class="sep"></div>
+
+    <label class="btn" title="Load Final Tile">
+      Load Tile
+      <input type="file" id="fileFinal" accept="image/*" />
+    </label>
+    <label class="btn" title="Load Raw Tile for Wipe Comparison">
+      Load Raw (Before)
+      <input type="file" id="fileRaw" accept="image/*" />
+    </label>
+
+    <div class="sep"></div>
+    <button id="btnSeams">Seam Grid</button>
+    <button id="btnCross">2x2 T-Crosshair</button>
+    <button id="btnLuma">Luma Vignette Check</button>
+    <button id="btnWipe">Before/After Wipe</button>
+    <button id="btnReset">Reset View</button>
+
+    <div class="sep"></div>
+    <div class="ctrl">
+      <span>Zoom</span>
+      <input type="range" id="zoomSlider" min="0.25" max="4.0" step="0.05" value="1.0" />
+      <span id="zoomLabel">1.00x</span>
+    </div>
+    <div class="ctrl" id="wipeWrap" style="display:none;">
+      <span>Wipe</span>
+      <input type="range" id="wipeSlider" min="0" max="100" step="1" value="50" />
+    </div>
+  </div>
+
+  <div class="viewport" id="viewport">
+    <canvas id="canvas"></canvas>
+    <div class="drop-hint" id="dropHint">
+      Drag &amp; drop any PNG / JPG texture here to test infinite 4-way tiling.<br />
+      Drag to pan &bull; Scroll to zoom &bull; Toggle Seam Grid &amp; Luma Check above.
+    </div>
+    <div class="drop-overlay" id="dropOverlay">Drop Texture Image to Inspect</div>
+    <div class="hud" id="hud" style="display:none;">
+      <div class="hud-title">
+        <span id="hudName">Tile Metrics</span>
+        <span id="hudSize">-</span>
+      </div>
+      <div class="metrics-grid" id="metricsGrid"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+/*__ORTHO_TILE_EMBED__*/
+
+(() => {
+  const canvas = document.getElementById("canvas");
+  const ctx = canvas.getContext("2d");
+  const viewport = document.getElementById("viewport");
+  const dropHint = document.getElementById("dropHint");
+  const dropOverlay = document.getElementById("dropOverlay");
+  const hud = document.getElementById("hud");
+  const metricsGrid = document.getElementById("metricsGrid");
+  const hudSize = document.getElementById("hudSize");
+  const verdictBadge = document.getElementById("verdictBadge");
+  const titleText = document.getElementById("titleText");
+
+  const zoomSlider = document.getElementById("zoomSlider");
+  const zoomLabel = document.getElementById("zoomLabel");
+  const wipeSlider = document.getElementById("wipeSlider");
+  const wipeWrap = document.getElementById("wipeWrap");
+
+  const btnSeams = document.getElementById("btnSeams");
+  const btnCross = document.getElementById("btnCross");
+  const btnLuma = document.getElementById("btnLuma");
+  const btnWipe = document.getElementById("btnWipe");
+  const btnReset = document.getElementById("btnReset");
+
+  let finalImg = null;
+  let rawImg = null;
+  let finalLumaCanvas = null;
+  let rawLumaCanvas = null;
+  let finalMetrics = null;
+  let rawMetrics = null;
+
+  const state = {
+    panX: 0,
+    panY: 0,
+    zoom: 0.85,
+    showSeams: false,
+    showCross: false,
+    lumaCheck: false,
+    wipeMode: false,
+    wipePct: 0.5,
+    dragging: false,
+    lastX: 0,
+    lastY: 0,
+  };
+
+  function makeLumaCanvas(img) {
+    const c = document.createElement("canvas");
+    c.width = img.width;
+    c.height = img.height;
+    const g = c.getContext("2d");
+    g.drawImage(img, 0, 0);
+    const id = g.getImageData(0, 0, c.width, c.height);
+    const d = id.data;
+    for (let i = 0; i < d.length; i += 4) {
+      const y = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+      // Boost contrast around mid-grey so checkerboard / vignette jumps out clearly
+      const v = Math.max(0, Math.min(255, (y - 128) * 1.65 + 128));
+      d[i] = d[i + 1] = d[i + 2] = v;
+    }
+    g.putImageData(id, 0, 0);
+    return c;
+  }
+
+  function computeClientMetrics(img) {
+    const c = document.createElement("canvas");
+    const w = img.width, h = img.height;
+    c.width = w;
+    c.height = h;
+    const g = c.getContext("2d");
+    g.drawImage(img, 0, 0);
+    const d = g.getImageData(0, 0, w, h).data;
+
+    let seamX = 0, intX = 0;
+    for (let y = 0; y < h; y++) {
+      const i0 = (y * w) * 4;
+      const i1 = (y * w + w - 1) * 4;
+      seamX += Math.hypot(d[i1] - d[i0], d[i1 + 1] - d[i0 + 1], d[i1 + 2] - d[i0 + 2]);
+      const mid = Math.floor(w / 2);
+      const im0 = (y * w + mid) * 4;
+      const im1 = (y * w + mid + 1) * 4;
+      intX += Math.hypot(d[im1] - d[im0], d[im1 + 1] - d[im0 + 1], d[im1 + 2] - d[im0 + 2]);
+    }
+    let seamY = 0, intY = 0;
+    for (let x = 0; x < w; x++) {
+      const j0 = x * 4;
+      const j1 = ((h - 1) * w + x) * 4;
+      seamY += Math.hypot(d[j1] - d[j0], d[j1 + 1] - d[j0 + 1], d[j1 + 2] - d[j0 + 2]);
+      const mid = Math.floor(h / 2);
+      const jm0 = (mid * w + x) * 4;
+      const jm1 = ((mid + 1) * w + x) * 4;
+      intY += Math.hypot(d[jm1] - d[jm0], d[jm1 + 1] - d[jm0 + 1], d[jm1 + 2] - d[jm0 + 2]);
+    }
+    const rx = +(seamX / Math.max(intX, 1e-5)).toFixed(3);
+    const ry = +(seamY / Math.max(intY, 1e-5)).toFixed(3);
+    const verdict = (rx <= 1.25 && ry <= 1.25) ? "PASS" : ((rx <= 1.40 && ry <= 1.40) ? "WARN" : "FAIL");
+    return {
+      verdict,
+      width: w,
+      height: h,
+      seam_ratio_x: rx,
+      seam_ratio_y: ry,
+    };
+  }
+
+  function updateHUD() {
+    if (!finalImg) return;
+    dropHint.style.display = "none";
+    hud.style.display = "block";
+    const m = finalMetrics || computeClientMetrics(finalImg);
+    verdictBadge.textContent = m.verdict || "LOADED";
+    verdictBadge.className = "badge " + (m.verdict ? m.verdict.toLowerCase() : "");
+    hudSize.textContent = `${m.width} × ${m.height}`;
+
+    const rows = [
+      ["seam_ratio_x (<=1.25)", m.seam_ratio_x],
+      ["seam_ratio_y (<=1.25)", m.seam_ratio_y],
+    ];
+    if (m.max_edge_luma_drift !== undefined) rows.push(["edge_luma_drift (<=8.0)", m.max_edge_luma_drift]);
+    if (m.vignette_delta !== undefined) rows.push(["vignette_delta (<=10.0)", m.vignette_delta]);
+    if (m.seam_sharpness_ratio !== undefined) rows.push(["seam_sharpness (>=0.75)", m.seam_sharpness_ratio]);
+    if (rawMetrics) {
+      rows.push(["raw_seam_x / y", `${rawMetrics.seam_ratio_x} / ${rawMetrics.seam_ratio_y}`]);
+    }
+    metricsGrid.innerHTML = rows.map(([k, v]) => `<span>${k}</span><b>${v}</b>`).join("");
+  }
+
+  function resize() {
+    const r = viewport.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = Math.max(1, Math.floor(r.width * dpr));
+    canvas.height = Math.max(1, Math.floor(r.height * dpr));
+    draw();
+  }
+
+  function drawTiledLayer(source, clipX, clipW) {
+    const dpr = window.devicePixelRatio || 1;
+    const cw = canvas.width;
+    const ch = canvas.height;
+    const tw = source.width * state.zoom * dpr;
+    const th = source.height * state.zoom * dpr;
+    if (tw < 2 || th < 2) return;
+
+    ctx.save();
+    if (clipX !== undefined) {
+      ctx.beginPath();
+      ctx.rect(clipX, 0, clipW, ch);
+      ctx.clip();
+    }
+
+    const ox = ((state.panX * dpr) % tw + tw) % tw - tw;
+    const oy = ((state.panY * dpr) % th + th) % th - th;
+
+    for (let y = oy; y < ch; y += th) {
+      for (let x = ox; x < cw; x += tw) {
+        ctx.drawImage(source, x, y, tw + 0.5, th + 0.5);
+      }
+    }
+    ctx.restore();
+  }
+
+  function draw() {
+    const cw = canvas.width;
+    const ch = canvas.height;
+    ctx.clearRect(0, 0, cw, ch);
+    if (!finalImg) return;
+
+    const dpr = window.devicePixelRatio || 1;
+    const fSrc = state.lumaCheck ? finalLumaCanvas : finalImg;
+
+    if (state.wipeMode && rawImg) {
+      const splitX = cw * state.wipePct;
+      const rSrc = state.lumaCheck ? rawLumaCanvas : rawImg;
+      drawTiledLayer(rSrc, 0, splitX);
+      drawTiledLayer(fSrc, splitX, cw - splitX);
+      ctx.save();
+      ctx.strokeStyle = "#38bdf8";
+      ctx.lineWidth = 2 * dpr;
+      ctx.beginPath();
+      ctx.moveTo(splitX, 0);
+      ctx.lineTo(splitX, ch);
+      ctx.stroke();
+      ctx.restore();
+    } else {
+      drawTiledLayer(fSrc);
+    }
+
+    const tw = finalImg.width * state.zoom * dpr;
+    const th = finalImg.height * state.zoom * dpr;
+    const ox = ((state.panX * dpr) % tw + tw) % tw - tw;
+    const oy = ((state.panY * dpr) % th + th) % th - th;
+
+    if (state.showSeams) {
+      ctx.save();
+      ctx.strokeStyle = "rgba(56, 189, 248, 0.55)";
+      ctx.lineWidth = 1.25 * dpr;
+      ctx.setLineDash([6 * dpr, 5 * dpr]);
+      for (let x = ox; x < cw + tw; x += tw) {
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, ch);
+        ctx.stroke();
+      }
+      for (let y = oy; y < ch + th; y += th) {
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(cw, y);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    if (state.showCross) {
+      ctx.save();
+      ctx.strokeStyle = "rgba(251, 191, 36, 0.9)";
+      ctx.lineWidth = 2 * dpr;
+      for (let y = oy; y < ch + th; y += th) {
+        for (let x = ox; x < cw + tw; x += tw) {
+          ctx.beginPath();
+          ctx.arc(x, y, 12 * dpr, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+    }
+  }
+
+  function loadImageSrc(src, isRaw = false, preMetrics = null) {
+    const img = new Image();
+    img.onload = () => {
+      if (isRaw) {
+        rawImg = img;
+        rawLumaCanvas = makeLumaCanvas(img);
+        rawMetrics = preMetrics || computeClientMetrics(img);
+        wipeWrap.style.display = "inline-flex";
+      } else {
+        finalImg = img;
+        finalLumaCanvas = makeLumaCanvas(img);
+        finalMetrics = preMetrics || computeClientMetrics(img);
+      }
+      updateHUD();
+      draw();
+    };
+    img.src = src;
+  }
+
+  // Controls
+  function syncButtons() {
+    btnSeams.classList.toggle("active", state.showSeams);
+    btnCross.classList.toggle("active", state.showCross);
+    btnLuma.classList.toggle("active", state.lumaCheck);
+    btnWipe.classList.toggle("active", state.wipeMode);
+    zoomSlider.value = state.zoom;
+    zoomLabel.textContent = state.zoom.toFixed(2) + "x";
+  }
+
+  btnSeams.onclick = () => { state.showSeams = !state.showSeams; syncButtons(); draw(); };
+  btnCross.onclick = () => { state.showCross = !state.showCross; syncButtons(); draw(); };
+  btnLuma.onclick = () => { state.lumaCheck = !state.lumaCheck; syncButtons(); draw(); };
+  btnWipe.onclick = () => {
+    if (!rawImg) return;
+    state.wipeMode = !state.wipeMode;
+    syncButtons();
+    draw();
+  };
+  btnReset.onclick = () => {
+    state.panX = 0;
+    state.panY = 0;
+    state.zoom = 0.85;
+    syncButtons();
+    draw();
+  };
+  zoomSlider.oninput = () => {
+    state.zoom = parseFloat(zoomSlider.value);
+    syncButtons();
+    draw();
+  };
+  wipeSlider.oninput = () => {
+    state.wipePct = parseFloat(wipeSlider.value) / 100.0;
+    draw();
+  };
+
+  // Pan & Wheel Zoom
+  viewport.addEventListener("mousedown", (e) => {
+    state.dragging = true;
+    state.lastX = e.clientX;
+    state.lastY = e.clientY;
+  });
+  window.addEventListener("mouseup", () => { state.dragging = false; });
+  window.addEventListener("mousemove", (e) => {
+    if (!state.dragging) return;
+    state.panX += e.clientX - state.lastX;
+    state.panY += e.clientY - state.lastY;
+    state.lastX = e.clientX;
+    state.lastY = e.clientY;
+    draw();
+  });
+  viewport.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    const factor = e.deltaY < 0 ? 1.1 : 0.9;
+    state.zoom = Math.max(0.25, Math.min(4.0, state.zoom * factor));
+    syncButtons();
+    draw();
+  }, { passive: false });
+
+  // File Inputs & Drag-Drop
+  function handleFile(file, isRaw = false) {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (ev) => loadImageSrc(ev.target.result, isRaw, null);
+    reader.readAsDataURL(file);
+  }
+  document.getElementById("fileFinal").onchange = (e) => handleFile(e.target.files[0], false);
+  document.getElementById("fileRaw").onchange = (e) => handleFile(e.target.files[0], true);
+
+  viewport.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    dropOverlay.classList.add("show");
+  });
+  viewport.addEventListener("dragleave", () => dropOverlay.classList.remove("show"));
+  viewport.addEventListener("drop", (e) => {
+    e.preventDefault();
+    dropOverlay.classList.remove("show");
+    if (e.dataTransfer.files && e.dataTransfer.files[0]) {
+      handleFile(e.dataTransfer.files[0], false);
+    }
+  });
+
+  window.addEventListener("resize", resize);
+  syncButtons();
+  resize();
+
+  if (window.__ORTHO_TILE_EMBED__) {
+    const emb = window.__ORTHO_TILE_EMBED__;
+    if (emb.title) titleText.textContent = emb.title;
+    if (emb.rawSrc) loadImageSrc(emb.rawSrc, true, emb.rawMetrics || null);
+    if (emb.finalSrc) loadImageSrc(emb.finalSrc, false, emb.finalMetrics || null);
+  }
+})();
+</script>
+</body>
+</html>
